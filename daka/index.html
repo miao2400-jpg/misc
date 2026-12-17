@@ -88,6 +88,7 @@
   .banner.warn{background:var(--warn-bg);color:var(--warn-ink)}
   .banner.ok{background:var(--ok-bg);color:var(--ok-ink)}
   .banner.err{background:var(--err-bg);color:var(--err-ink)}
+  .banner.info{background:var(--soft);color:var(--ink)}
   .banner.warn::before{content:"！ ";font-weight:700} .banner.ok::before{content:"✓ ";font-weight:700} .banner.err::before{content:"✕ ";font-weight:700}
   a:not(.btn){text-decoration:underline;text-underline-offset:3px}
   iframe.gf{width:100%;height:340px;border:1px solid var(--line);border-radius:var(--r);background:#fff;margin-top:8px}
@@ -195,6 +196,7 @@
 <section id="tab-punch">
   <div id="banner-config" class="banner warn" hidden>還沒有設定表單。請到「設定」貼上設定碼。</div>
   <div id="banner-pending" class="banner warn" hidden></div>
+  <div id="banner-link" class="banner info" role="status" aria-live="polite" hidden></div>
   <div class="card">
     <h2>今天</h2>
     <div class="status">
@@ -316,7 +318,8 @@
   </details>
   <details class="card fold" id="remind-card">
     <summary><div class="fold-h"><h2>忘記打卡提醒</h2><span class="small fold-state" id="remind-card-state"></span></div></summary>
-    <p class="small">下面的檢查網址會回一句話，告訴你現在該打的卡打了沒。交給 Claude Duet 或 iPhone 捷徑定時去開，回答裡有「還沒」就提醒你。週末、放假日，還有申請頁送出的請假和差旅，都會回「不用提醒」。</p>
+    <p class="small"><b>檢查網址</b>：交給 Claude Duet 或 iPhone 捷徑定時去開。它會回一句話，告訴你現在該打的卡打了沒；回答裡有「還沒」就提醒你。週末、放假日，還有申請頁送出的請假和差旅，都會回「不用提醒」。</p>
+    <p class="small" style="margin-top:6px"><b>打卡連結</b>：放在提醒訊息裡給自己點，會直接開到打卡頁。那個瀏覽器還沒設定過的話，會自動從同步試算表帶入設定，不用貼設定碼。</p>
     <div id="remind-box"></div>
     <details class="old-way">
       <summary>用 iPhone 捷徑提醒的設定步驟</summary>
@@ -345,7 +348,7 @@
   </details>
   <div class="card">
     <button class="btn danger block" id="btn-clear">清除這支手機上的所有資料</button>
-    <p class="small muted" style="margin-top:8px">版本 1.28 · 紀錄與設定存在這支手機；有設定同步的話，也會存一份到你自己的 Google 試算表。打卡內容只會送到 HR 的 Google 表單。</p>
+    <p class="small muted" style="margin-top:8px">版本 1.29 · 紀錄與設定存在這支手機；有設定同步的話，也會存一份到你自己的 Google 試算表。打卡內容只會送到 HR 的 Google 表單。</p>
   </div>
 </section>
 </main>
@@ -1126,7 +1129,10 @@ function renderRemind(){
   var b=el('button',{type:'button',class:'btn block',text:'複製檢查網址'});
   b.addEventListener('click',function(){ copyText(checkURL('auto'),'已複製檢查網址，貼給 Claude Duet 或捷徑'); });
   box.appendChild(b);
-  box.appendChild(el('p',{class:'small',style:'margin-top:8px',text:'網址裡有你的同步密碼，只貼給自己的工具，不要分享。'}));
+  var l=el('button',{type:'button',class:'btn block',text:'複製打卡連結'});
+  l.addEventListener('click',function(){ copyText(punchLink(),'已複製打卡連結，放進提醒訊息裡，點了就直接到打卡頁'); });
+  box.appendChild(l);
+  box.appendChild(el('p',{class:'small',style:'margin-top:8px',text:'這兩個網址裡都有你的同步密碼，只貼給自己的工具，不要分享。'}));
 }
 /* 不用提醒的日子分兩層：上面輸入（手打或月曆），下面是已加入的清單，一天一行可個別刪除 */
 function setOffDays(list){
@@ -1370,14 +1376,54 @@ function flushSync(){
 $('btn-reveal-token').addEventListener('click',function(){ var i=$('cfg-sync-token'), on=i.classList.toggle('masked'); this.textContent=on?'顯示':'隱藏'; this.setAttribute('aria-pressed',on?'false':'true'); });
 $('btn-sync-now').addEventListener('click',function(){ readSettings(); if(!syncReady()){ renderSyncStatus('請先填同步網址和同步密碼。','err'); return; } syncNow(true); });
 
+/* 打卡連結：…/daka/#s=<Apps Script 部署代號>&t=<同步密碼>，給提醒訊息用，點了直接到打卡頁。
+   這個瀏覽器還沒設定過的話，用這兩樣從同步試算表把設定和紀錄抓下來，不用貼設定碼；已經設定過就不動設定。
+   一讀完就把網址上的這一段拿掉，密碼不留在網址列。代號只收英數與 -_，所以只會連到 script.google.com */
+function punchLink(){ var id=/\/macros\/s\/([\w-]+)\/exec$/.exec(cfg.sync.url); return location.origin+location.pathname+'#s='+id[1]+'&t='+encodeURIComponent(cfg.sync.token); }
+function readLink(){
+  var q=(location.hash||'').replace(/^#/,'')+'&'+(location.search||'').replace(/^\?/,''), s=/(?:^|&)s=([\w-]+)/.exec(q), t=/(?:^|&)t=([^&]+)/.exec(q);
+  if(!s&&!t) return null;
+  try{ history.replaceState(null,'',location.pathname); }catch(e){}
+  if(!s||!t) return null;
+  var tok; try{ tok=decodeURIComponent(t[1]); }catch(e){ return null; }
+  return {url:'https://script.google.com/macros/s/'+s[1]+'/exec',token:tok};
+}
+function bootFromLink(b){
+  var bl=$('banner-link'); bl.className='banner info'; bl.textContent='正在用連結設定這個瀏覽器…'; bl.hidden=false; $('banner-config').hidden=true; setLocked(true);
+  fetch(b.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({op:'sync',token:b.token,device:deviceLabel(),upsert:[],config:null}),redirect:'follow'})
+    .then(function(r){ return r.json(); })
+    .then(function(res){
+      if(!res||!res.ok) throw new Error(res&&res.error==='unauthorized'?'連結裡的同步密碼不對':'同步程式沒有回應');
+      var rc=res.config;
+      if(!(rc&&typeof rc==='object'&&rc.forms&&rc.forms.clockin&&isFormURL(rc.forms.clockin.url))) throw new Error('同步試算表裡還沒有設定');
+      return res;
+    })
+    .then(function(res){
+      cfg=res.config; if(!syncReady()) cfg.sync={url:b.url,token:b.token};
+      save(KEY_CFG,cfg); mergeRemote({log:res.log,config:null});
+      syncState={pushedAt:Date.now(),configAt:cfg.updatedAt||0,at:fmtDateLong(new Date())+' '+nowHM(),err:''}; save(KEY_SYNC,syncState);
+      try{
+        $('code-card').open=false; renderPlaces(); renderApply(); renderReqs(); renderStatus(); renderSyncStatus();
+        bl.className='banner ok'; bl.textContent='已用連結完成設定：'+(cfg.forms.clockin.title||'打卡表單')+'。'; setTimeout(function(){ bl.hidden=true; },8000);
+        mergeGovHolidays(); migrateCcHr(); dropPush(); syncReqDays();
+      }catch(e){ location.replace(location.pathname); } /* 設定已存好：畫面更新出錯就重新載入，當成設定過的瀏覽器 */
+    },function(e){
+      var m=(e&&e.message)||''; if(!/[\u4e00-\u9fff]/.test(m)) m='連不上同步程式';
+      cfg=null; bl.hidden=true; renderStatus(); $('code-card').open=true; showTab('settings');
+      toast('用連結設定沒成功（'+m+'）。請改貼設定碼。','err');
+    })
+    .then(function(){ setLocked(false); });
+}
+
 /* ───────── 啟動 ───────── */
 $('banner-safari').hidden=!inSafari; $('banner-inapp').hidden=!inAppBrowser;
 renderHeader();
 try{ renderPlaces(); renderStatus(); renderApply(); renderReqs(); }
 catch(e){ showTab('settings'); toast('設定讀取失敗，請重新貼設定碼（'+e.message+'）','err'); }
-$('code-card').open=!cfg;
-if(!cfg) showTab('settings');
-renderSyncStatus(); if(syncReady()) syncNow(true); else { mergeGovHolidays(); migrateCcHr(); dropPush(); syncReqDays(); }
+var linkBoot=readLink(); if(cfg) linkBoot=null; /* 已經設定過：只把網址清乾淨，不動設定 */
+$('code-card').open=!cfg&&!linkBoot;
+if(linkBoot) bootFromLink(linkBoot); else if(!cfg) showTab('settings');
+renderSyncStatus(); if(syncReady()) syncNow(true); else if(!linkBoot){ mergeGovHolidays(); migrateCcHr(); dropPush(); syncReqDays(); }
 window.daka={version:'1.5',fillApply:fillApply,parseTimeInput:parseTimeInput,parseDateInput:parseDateInput,syncNow:syncNow,mailFor:mailFor,formURLFor:formURLFor,applyData:applyData};
 })();
 </script>

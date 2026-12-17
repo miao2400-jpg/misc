@@ -1,4 +1,4 @@
-// 打卡 App（daka/index.html）的測試：差旅／請假／加班的日子記到哪裡、舊申請補記、ntfy 移除、版面檢查。
+// 打卡 App（daka/index.html）的測試：差旅／請假／加班的日子記到哪裡、舊申請補記、ntfy 移除、打卡連結、版面檢查。
 // 用假的設定與假的同步伺服器，不連真的 Google，也沒有任何個人資料。
 // 執行：node tests/app.test.js          （需要 playwright；截圖存到 TEST_OUT，沒設就不截）
 const { chromium, devices } = require('playwright');
@@ -21,6 +21,7 @@ const CFG = {
 const code = obj => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64');
 const NOW = '2026-12-16T10:00:00+08:00'; // 週三
 const TODAY = '2026-12-16';
+const LINK = '#s=AKfycbDUMMY_dummy-000&t=dummytoken';
 
 let fail = 0, count = 0;
 const chk = (name, ok, extra) => { count++; if (!ok) { fail = 1; console.log('FAIL ' + name + (extra !== undefined ? ' → ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)) : '')); } };
@@ -43,8 +44,9 @@ const chk = (name, ok, extra) => { count++; if (!ok) { fail = 1; console.log('FA
     await ctx.route('**/script.google.com/**', r => {
       let b = {}; try { b = JSON.parse(r.request().postData() || '{}'); } catch (e) {}
       server.posts.push(b);
+      if (b.token !== CFG.sync.token) return r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ ok: false, error: 'unauthorized' }) });
       if (b.config && (!server.config || (b.config.updatedAt || 0) > (server.config.updatedAt || 0))) server.config = b.config;
-      r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ ok: true, log: [], config: server.config }) });
+      r.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ ok: true, log: server.log || [], config: server.config }) });
     });
     await ctx.route('**/docs.google.com/**', r => r.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: '<p>已收到回覆</p>' }));
     if (opts.seed) await ctx.addInitScript(seed => { if (!localStorage.getItem('seeded')) { Object.keys(seed).forEach(k => localStorage.setItem(k, JSON.stringify(seed[k]))); localStorage.setItem('seeded', '1'); } }, opts.seed);
@@ -52,7 +54,7 @@ const chk = (name, ok, extra) => { count++; if (!ok) { fail = 1; console.log('FA
     p.on('pageerror', e => { fail = 1; console.log('PAGEERROR ' + e.message); });
     p.on('dialog', d => d.accept());
     await p.clock.install({ time: new Date(NOW) });
-    await p.goto(base);
+    await p.goto(base + (opts.hash || ''));
     // 假時鐘只管計時器，網路回應是真實時間：先等回應、再推進計時器，來回兩輪，讓「同步 → 補記 → 再同步」跑完
     const settle = async (ms = 4500) => { for (let i = 0; i < 2; i++) { await p.waitForTimeout(200); await p.clock.runFor(i ? 3500 : ms); } await p.waitForTimeout(200); await p.clock.runFor(300); await p.waitForTimeout(100); };
     const cfg = () => p.evaluate(() => JSON.parse(localStorage.getItem('daka.config')));
@@ -170,16 +172,75 @@ const chk = (name, ok, extra) => { count++; if (!ok) { fail = 1; console.log('FA
     const txt = await d.p.textContent('#tab-settings');
     chk('no ntfy wording left', !/ntfy|測試通知|Subscribe|推播/.test(txt));
     chk('no push elements left', (await d.p.locator('#push-box, #btn-test-push').count()) === 0);
-    chk('one copy button', (await d.p.locator('#remind-box button').count()) === 1);
-    await d.p.click('#remind-box button'); await d.p.waitForTimeout(100);
+    chk('two copy buttons', (await d.p.locator('#remind-box button').count()) === 2);
+    await d.p.locator('#remind-box button').nth(0).click(); await d.p.waitForTimeout(100);
     const url = await d.p.evaluate(() => navigator.clipboard.readText());
     chk('copies the check URL', url === CFG.sync.url + '?token=dummytoken&check=auto', url);
+    await d.p.locator('#remind-box button').nth(1).click(); await d.p.waitForTimeout(100);
+    const plink = await d.p.evaluate(() => navigator.clipboard.readText());
+    chk('copies the punch link', plink === base + LINK, plink);
     chk('shortcut steps folded', !(await d.p.evaluate(() => document.querySelector('details.old-way').open)));
-    chk('version shown', txt.includes('版本 1.28'));
+    chk('version shown', txt.includes('版本 1.29'));
     await d.ctx.close();
   }
 
-  // ───────── 3. 版面：一般、小螢幕、深色 ─────────
+  // ───────── 3. 打卡連結：沒設定過的瀏覽器點了就能打卡；設定過的不被改 ─────────
+  {
+    const full = { ...CFG, updatedAt: 5000, leaveDays: [], otDays: [] };
+    const mk = () => ({ config: JSON.parse(JSON.stringify(full)), posts: [], log: [{ id: 'x1', ts: '2026-12-16T01:05:00.000Z', date: TODAY, time: '09:05', type: 'in', place: '辦公室', status: 'sent', updatedAt: 10, device: 'Mac' }] });
+    const look = d => d.p.evaluate(() => ({
+      cfg: JSON.parse(localStorage.getItem('daka.config') || 'null'), punch: !document.getElementById('tab-punch').hidden, settings: !document.getElementById('tab-settings').hidden,
+      url: location.hash + location.search, inTime: document.getElementById('st-in').textContent, link: document.getElementById('banner-link').hidden ? '' : document.getElementById('banner-link').textContent,
+      disabled: document.getElementById('btn-in').disabled, warn: !document.getElementById('banner-config').hidden, msg: document.getElementById('code-msg').textContent
+    }));
+    for (const [name, hash] of [['hash link', LINK], ['query form of the link', '?s=AKfycbDUMMY_dummy-000&t=dummytoken']]) {
+      const server = mk(), d = await device(server, { hash });
+      await d.settle(1500);
+      let st = await look(d);
+      chk(name + ': sets up an empty browser', !!st.cfg && st.cfg.forms.clockin.title === '測試打卡表單' && st.cfg.sync.token === 'dummytoken' && st.cfg.sync.url === CFG.sync.url);
+      chk(name + ': lands on the punch page', st.punch && !st.settings && !st.warn, [st.punch, st.settings, st.warn]);
+      chk(name + ": today's record is already there", st.inTime === '09:05', st.inTime);
+      chk(name + ': says which form was set up', st.link.includes('已用連結完成設定：測試打卡表單'), st.link);
+      chk(name + ': buttons usable', st.disabled === false);
+      chk(name + ': password removed from the address bar', st.url === '', st.url);
+      chk(name + ': nothing was uploaded over the sheet config', server.config.updatedAt === 5000 && server.posts.every(b => !b.config), server.config.updatedAt);
+      await d.settle(9000);
+      chk(name + ': notice goes away', (await look(d)).link === '');
+      await d.p.reload(); await d.settle(1500); st = await look(d);
+      chk(name + ': stays set up after reload', !!st.cfg && st.punch && !st.settings);
+      if (OUT && hash === LINK) await d.p.screenshot({ path: path.join(OUT, 'link-done.png') });
+      await d.ctx.close();
+    }
+    { // 密碼不對
+      const server = mk(), d = await device(server, { hash: '#s=AKfycbDUMMY_dummy-000&t=wrong' });
+      await d.settle(1500); const st = await look(d);
+      chk('wrong password: stays unconfigured on settings with a reason', st.cfg === null && st.settings && st.msg.includes('連結裡的同步密碼不對') && st.url === '' && st.disabled === false, st);
+      if (OUT) await d.p.screenshot({ path: path.join(OUT, 'link-fail.png') });
+      await d.ctx.close();
+    }
+    { // 試算表裡還沒有設定
+      const server = mk(); server.config = null; const d = await device(server, { hash: LINK });
+      await d.settle(1500); const st = await look(d);
+      chk('empty sheet: settings with a reason', st.cfg === null && st.settings && st.msg.includes('同步試算表裡還沒有設定'), st.msg);
+      await d.ctx.close();
+    }
+    { // 已經設定過的瀏覽器：連結不會改設定，也不會連到連結指的地方
+      const mine = { ...CFG, updatedAt: 9000, name: '原本的我' };
+      const server = { config: JSON.parse(JSON.stringify(mine)), posts: [] };
+      const d = await device(server, { hash: '#s=SOMEONE_ELSE-123&t=othertoken', seed: { 'daka.config': mine } });
+      await d.settle(1500); const st = await look(d);
+      chk('configured browser ignores the link', st.cfg.name === '原本的我' && st.cfg.sync.url === CFG.sync.url && st.punch && !st.settings && st.url === '', st.cfg && st.cfg.sync);
+      chk('…and never calls the link target', server.posts.every(b => b.token === 'dummytoken'), server.posts.map(b => b.token));
+      await d.ctx.close();
+    }
+    { // 沒帶連結的沒設定瀏覽器：照舊停在設定頁
+      const d = await device(mk()); await d.settle(1000); const st = await look(d);
+      chk('plain link on an empty browser still opens settings', st.cfg === null && st.settings && !st.punch);
+      await d.ctx.close();
+    }
+  }
+
+  // ───────── 4. 版面：一般、小螢幕、深色 ─────────
   for (const [width, scheme] of [[390, 'light'], [320, 'light'], [390, 'dark']]) {
     const tag = `${width} ${scheme}`;
     const today = [{ id: 'a', date: TODAY, start: '00:00', end: '23:59', kind: 'travel' }, { id: 'b', date: '2026-12-17', start: '13:00', end: '23:59', kind: 'travel' }, { id: 'c', date: '2026-12-21', start: '13:00', end: '18:00' }];
